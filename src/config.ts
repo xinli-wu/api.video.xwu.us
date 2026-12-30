@@ -1,0 +1,39 @@
+export interface Config {
+  port: number;
+  nodeEnv: string;
+  youTubeApiKey: string | undefined;
+  corsOrigins: string[];
+  ytDlpPath: string;
+  infoCacheTtlMs: number;
+}
+
+const DEFAULT_CORS_ORIGINS = ['https://video.xwu.us', 'https://utube.xwu.us'];
+
+const parseCorsOrigins = (nodeEnv: string): string[] => {
+  const extra = (process.env.CORS_ORIGINS ?? '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  const devOrigins = nodeEnv === 'development'
+    ? ['http://localhost:5173', 'http://localhost:3000']
+    : [];
+
+  return [...new Set([...DEFAULT_CORS_ORIGINS, ...devOrigins, ...extra])];
+};
+
+const parsePositiveInt = (value: string | undefined, fallback: number): number => {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+
+const nodeEnv = process.env.NODE_ENV ?? 'production';
+
+export const config: Config = {
+  port: parsePositiveInt(process.env.PORT, 4000),
+  nodeEnv,
+  youTubeApiKey: process.env.YOUTUBE_API_KEY,
+  corsOrigins: parseCorsOrigins(nodeEnv),
+  ytDlpPath: process.env.YT_DLP_PATH ?? 'yt-dlp',
+  infoCacheTtlMs: parsePositiveInt(process.env.INFO_CACHE_TTL_MS, 15 * 60 * 1000),
+};
