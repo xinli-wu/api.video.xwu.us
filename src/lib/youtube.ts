@@ -21,7 +21,6 @@ export interface SearchResponse {
 
 export interface VideoMetadata {
   info: VideoInfo;
-  embeddable: boolean;
 }
 
 const youtube = google.youtube({
@@ -190,6 +189,5 @@ export async function getVideoMetadata(videoId: string): Promise<VideoMetadata> 
       channel,
       isLive: video.snippet?.liveBroadcastContent === 'live',
     },
-    embeddable: video.status?.embeddable !== false,
   };
 }

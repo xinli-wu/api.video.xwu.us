@@ -98,10 +98,10 @@ export function parseVideoId(value: unknown): string {
 
 interface YtDlpInvocation {
   executable: string;
-  jsRuntimeArgs: string[];
+  extraArgs: string[];
 }
 
-const detectJsRuntimeArgs = (executable: string): string[] => {
+const supportsJsRuntimes = (executable: string): boolean => {
   try {
     const result = spawnSync(executable, ['--help'], {
       encoding: 'utf8',
@@ -109,14 +109,19 @@ const detectJsRuntimeArgs = (executable: string): string[] => {
       stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 4 * 1024 * 1024,
     });
-    if (result.error || result.status !== 0) return [];
-    return (result.stdout ?? '').includes('--js-runtimes')
-      ? ['--js-runtimes', `node:${process.execPath}`]
-      : [];
+    if (result.error || result.status !== 0) return false;
+    return (result.stdout ?? '').includes('--js-runtimes');
   } catch {
-    return [];
+    return false;
   }
 };
+
+const buildExtraArgs = (supportsJsRuntime: boolean): string[] => [
+  ...(supportsJsRuntime ? ['--js-runtimes', `node:${process.execPath}`] : []),
+  '-4',
+  '--extractor-args',
+  `youtube:player_client=${config.ytDlpPlayerClients}`,
+];
 
 let invocationPromise: Promise<YtDlpInvocation> | undefined;
 
@@ -125,7 +130,7 @@ const getYtDlpInvocation = (): Promise<YtDlpInvocation> => {
     invocationPromise = ensureYtDlpBinary()
       .then(({ path }) => ({
         executable: path,
-        jsRuntimeArgs: detectJsRuntimeArgs(path),
+        extraArgs: buildExtraArgs(supportsJsRuntimes(path)),
       }))
       .catch((error) => {
         invocationPromise = undefined;
@@ -145,11 +150,11 @@ const runYtDlpJson = async (videoId: string): Promise<RawInfo> => {
       `Failed to prepare yt-dlp: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  const { executable, jsRuntimeArgs } = invocation;
+  const { executable, extraArgs } = invocation;
 
   return new Promise((resolve, reject) => {
     const url = `https://www.youtube.com/watch?v=${videoId}`;
-    const args = [...jsRuntimeArgs, '-J', '--no-playlist', '--no-warnings', url];
+    const args = [...extraArgs, '-J', '--no-playlist', '--no-warnings', url];
     const child = spawn(executable, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: EXTRACTION_TIMEOUT_MS,

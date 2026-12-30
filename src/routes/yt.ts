@@ -116,53 +116,13 @@ const formatPayload = (format: PlayableFormat) => ({
 
 router.get('/resolve', mediaLimiter, async (req, res) => {
   const videoId = parseVideoId(req.query.v);
-  let resolved: Awaited<ReturnType<typeof getVideoInfo>> | undefined;
-  try {
-    resolved = await getVideoInfo(videoId);
-  } catch (error) {
-    if (!(error instanceof YtDlpError) || error.kind !== 'failed') throw error;
-  }
-
-  if (resolved?.format) {
-    setCacheHeaders(res, 3600);
-    res.json({
-      info: resolved.info,
-      format: formatPayload(resolved.format),
-      captions: resolved.captions,
-      playback: 'native',
-    });
-    return;
-  }
-
-  // When YouTube blocks server-side extraction (common on datacenter IPs), fall back
-  // to metadata from the YouTube Data API and play via the privacy-enhanced embed.
-  try {
-    const { info, embeddable } = await getVideoMetadata(videoId);
-    if (embeddable) {
-      setCacheHeaders(res, 3600);
-      res.json({
-        info: resolved?.info ?? info,
-        format: null,
-        captions: resolved?.captions ?? [],
-        playback: 'embed',
-      });
-      return;
-    }
-  } catch (error) {
-    if (!resolved) throw error;
-    console.error('Video metadata fallback failed:', error instanceof Error ? error.message : error);
-  }
-
-  if (resolved) {
-    setCacheHeaders(res, 3600);
-    res.json({
-      info: resolved.info,
-      format: null,
-      captions: resolved.captions,
-    });
-    return;
-  }
-  throw new ApiError(422, 'Video found, but not available to watch');
+  const { info, format, captions } = await getVideoInfo(videoId);
+  setCacheHeaders(res, 3600);
+  res.json({
+    info,
+    format: format ? formatPayload(format) : null,
+    captions,
+  });
 });
 
 router.get('/format', mediaLimiter, async (req, res) => {
