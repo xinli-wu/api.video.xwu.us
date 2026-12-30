@@ -3,14 +3,14 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import express from 'express';
-import { ApiError } from '../errors.ts';
+import { ApiError, YtDlpError } from '../errors.ts';
 import { createRateLimit } from '../lib/rateLimit.ts';
 import {
   cancelResponseBody,
   fetchWithHeadersTimeout,
   type UpstreamFetch,
 } from '../lib/upstreamFetch.ts';
-import { searchVideos } from '../lib/youtube.ts';
+import { getVideoMetadata, searchVideos } from '../lib/youtube.ts';
 import { getCaptionSource, getVideoInfo, parseVideoId, type PlayableFormat } from '../lib/ytdlp.ts';
 
 const router = express.Router();
@@ -95,26 +95,74 @@ router.get('/search', searchLimiter, async (req, res) => {
 
 router.get('/info', mediaLimiter, async (req, res) => {
   const videoId = parseVideoId(req.query.v);
-  const { info } = await getVideoInfo(videoId);
+  let info;
+  try {
+    ({ info } = await getVideoInfo(videoId));
+  } catch (error) {
+    if (!(error instanceof YtDlpError) || error.kind !== 'failed') throw error;
+    ({ info } = await getVideoMetadata(videoId));
+  }
   setCacheHeaders(res, 3600);
   res.json(info);
 });
 
+const formatPayload = (format: PlayableFormat) => ({
+  formatId: format.formatId,
+  ext: format.ext,
+  mimeType: format.mimeType,
+  width: format.width,
+  height: format.height,
+});
+
 router.get('/resolve', mediaLimiter, async (req, res) => {
   const videoId = parseVideoId(req.query.v);
-  const { info, format, captions } = await getVideoInfo(videoId);
-  setCacheHeaders(res, 3600);
-  res.json({
-    info,
-    format: format ? {
-      formatId: format.formatId,
-      ext: format.ext,
-      mimeType: format.mimeType,
-      width: format.width,
-      height: format.height,
-    } : null,
-    captions,
-  });
+  let resolved: Awaited<ReturnType<typeof getVideoInfo>> | undefined;
+  try {
+    resolved = await getVideoInfo(videoId);
+  } catch (error) {
+    if (!(error instanceof YtDlpError) || error.kind !== 'failed') throw error;
+  }
+
+  if (resolved?.format) {
+    setCacheHeaders(res, 3600);
+    res.json({
+      info: resolved.info,
+      format: formatPayload(resolved.format),
+      captions: resolved.captions,
+      playback: 'native',
+    });
+    return;
+  }
+
+  // When YouTube blocks server-side extraction (common on datacenter IPs), fall back
+  // to metadata from the YouTube Data API and play via the privacy-enhanced embed.
+  try {
+    const { info, embeddable } = await getVideoMetadata(videoId);
+    if (embeddable) {
+      setCacheHeaders(res, 3600);
+      res.json({
+        info: resolved?.info ?? info,
+        format: null,
+        captions: resolved?.captions ?? [],
+        playback: 'embed',
+      });
+      return;
+    }
+  } catch (error) {
+    if (!resolved) throw error;
+    console.error('Video metadata fallback failed:', error instanceof Error ? error.message : error);
+  }
+
+  if (resolved) {
+    setCacheHeaders(res, 3600);
+    res.json({
+      info: resolved.info,
+      format: null,
+      captions: resolved.captions,
+    });
+    return;
+  }
+  throw new ApiError(422, 'Video found, but not available to watch');
 });
 
 router.get('/format', mediaLimiter, async (req, res) => {
@@ -124,13 +172,7 @@ router.get('/format', mediaLimiter, async (req, res) => {
     throw new ApiError(422, 'Video found, but not available to watch');
   }
   setCacheHeaders(res, 3600);
-  res.json({
-    formatId: format.formatId,
-    ext: format.ext,
-    mimeType: format.mimeType,
-    width: format.width,
-    height: format.height,
-  });
+  res.json(formatPayload(format));
 });
 
 const fetchMedia = async (

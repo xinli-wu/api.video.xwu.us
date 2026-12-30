@@ -51,8 +51,8 @@ API routes are prefixed with `/yt`; `/health` is mounted at the root.
 | --- | --- |
 | `GET /health` | Health check (`{ "status": "ok" }`) |
 | `GET /yt/search?q=&pageToken=` | Search videos → `{ items: [{ videoId, title, thumbnail, channelTitle, publishedAt, viewCount, duration, liveBroadcastContent }], nextPageToken? }` (9 per page). Enriches results with one `videos.list` call. |
-| `GET /yt/info?v=` | Video metadata → `{ id, title, thumbnail, duration, author, channel, isLive }` |
-| `GET /yt/resolve?v=` | Metadata, playable format, and caption tracks together → `{ info, format, captions }`; `format` is `null` when only metadata could be extracted |
+| `GET /yt/info?v=` | Video metadata → `{ id, title, thumbnail, duration, author, channel, isLive }`; falls back to the YouTube Data API when yt-dlp is blocked |
+| `GET /yt/resolve?v=` | Metadata, playable format, caption tracks and playback mode → `{ info, format, captions, playback? }`; `playback: "embed"` with `format: null` means the watch page should use the privacy-enhanced YouTube embed (used when YouTube blocks server-side extraction) |
 | `GET /yt/format?v=` | Selected playable format → `{ formatId, ext, mimeType, width, height }` |
 | `GET /yt/watch?v=` | Streams the selected combined audio/video format; supports `Range` requests |
 | `GET /yt/captions?v=&track=` | Proxies a WebVTT caption track identified by `id` from `/yt/resolve` |
@@ -61,6 +61,8 @@ API routes are prefixed with `/yt`; `/health` is mounted at the root.
 `v` must be an 11-character YouTube video ID. Errors are returned as `{ "error": "..." }` with status `400` (bad input), `404` (video or captions not found), `422` (not playable), `429` (rate limited), `502` (upstream failure), or `503` (busy/unconfigured).
 
 Media URLs extracted by yt-dlp expire; they are cached for `INFO_CACHE_TTL_MS` and re-extracted automatically if an upstream request returns 403/410. Failed lookups and videos without a playable format are cached briefly, extraction concurrency is bounded, and routes are rate-limited per client IP.
+
+The YouTube Data API key is used for `/yt/search` and for metadata fallback. The Data API does not expose video stream URLs, so playback normally uses yt-dlp. When YouTube rejects the server IP with a bot check, `/yt/resolve` returns `playback: "embed"` and the frontend plays the public video through `https://www.youtube-nocookie.com/embed/...` in the viewer's browser, keeping viewing anonymous with no cookies or account required.
 
 ## Scripts
 

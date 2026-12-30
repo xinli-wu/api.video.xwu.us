@@ -1,6 +1,7 @@
 import { google, type youtube_v3 } from 'googleapis';
 import { config } from '../config.ts';
 import { ApiError } from '../errors.ts';
+import type { VideoInfo } from './ytdlp.ts';
 
 export interface SearchResultItem {
   videoId: string;
@@ -16,6 +17,11 @@ export interface SearchResultItem {
 export interface SearchResponse {
   items: SearchResultItem[];
   nextPageToken?: string;
+}
+
+export interface VideoMetadata {
+  info: VideoInfo;
+  embeddable: boolean;
 }
 
 const youtube = google.youtube({
@@ -142,5 +148,48 @@ export async function searchVideos(q: string, pageToken?: string): Promise<Searc
   return {
     items,
     ...(data.nextPageToken ? { nextPageToken: data.nextPageToken } : {}),
+  };
+}
+
+export async function getVideoMetadata(videoId: string): Promise<VideoMetadata> {
+  if (!config.youTubeApiKey) {
+    console.error('YOUTUBE_API_KEY is not configured');
+    throw new ApiError(503, 'Video metadata is temporarily unavailable');
+  }
+
+  let data: youtube_v3.Schema$VideoListResponse;
+  try {
+    ({ data } = await youtube.videos.list({
+      part: ['snippet', 'contentDetails', 'status'],
+      id: [videoId],
+    }));
+  } catch (error) {
+    console.error('YouTube videos.list failed:', error instanceof Error ? error.message : error);
+    throw new ApiError(502, 'Video metadata is temporarily unavailable');
+  }
+
+  const video = data.items?.[0];
+  if (!video || video.status?.privacyStatus === 'private') {
+    throw new ApiError(404, 'Video not found');
+  }
+
+  const thumbnail = video.snippet?.thumbnails?.maxres?.url
+    ?? video.snippet?.thumbnails?.high?.url
+    ?? video.snippet?.thumbnails?.medium?.url
+    ?? video.snippet?.thumbnails?.default?.url
+    ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  const channel = video.snippet?.channelTitle ?? '';
+
+  return {
+    info: {
+      id: video.id ?? videoId,
+      title: video.snippet?.title ?? '',
+      thumbnail,
+      duration: parseIsoDuration(video.contentDetails?.duration) ?? 0,
+      author: channel,
+      channel,
+      isLive: video.snippet?.liveBroadcastContent === 'live',
+    },
+    embeddable: video.status?.embeddable !== false,
   };
 }
