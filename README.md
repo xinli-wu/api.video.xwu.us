@@ -34,25 +34,28 @@ The API listens on <http://localhost:4000>. In development it allows CORS from `
 | `PORT` | `4000` | Server port |
 | `YT_DLP_PATH` | `yt-dlp` | Path to the yt-dlp binary |
 | `INFO_CACHE_TTL_MS` | `900000` | In-memory cache TTL for extracted video info/URLs |
+| `INFO_CACHE_MAX_ENTRIES` | `500` | Maximum cached video resolutions |
 | `CORS_ORIGINS` | — | Extra comma-separated allowed origins |
+| `TRUST_PROXY` | — | Number of trusted reverse-proxy hops used for client IP detection |
 
 ## Endpoints
 
-All routes are prefixed with `/yt`.
+API routes are prefixed with `/yt`; `/health` is mounted at the root.
 
 | Endpoint | Description |
 | --- | --- |
 | `GET /health` | Health check (`{ "status": "ok" }`) |
 | `GET /yt/search?q=&pageToken=` | Search videos → `{ items: [{ videoId, title, thumbnail, channelTitle, publishedAt, viewCount, duration, liveBroadcastContent }], nextPageToken? }` (9 per page). Enriches results with one `videos.list` call. |
 | `GET /yt/info?v=` | Video metadata → `{ id, title, thumbnail, duration, author, channel, isLive }` |
-| `GET /yt/resolve?v=` | Metadata and playable format together → `{ info, format }`; `format` is `null` when only metadata could be extracted |
+| `GET /yt/resolve?v=` | Metadata, playable format, and caption tracks together → `{ info, format, captions }`; `format` is `null` when only metadata could be extracted |
 | `GET /yt/format?v=` | Selected playable format → `{ formatId, ext, mimeType, width, height }` |
 | `GET /yt/watch?v=` | Streams the selected combined audio/video format; supports `Range` requests |
+| `GET /yt/captions?v=&track=` | Proxies a WebVTT caption track identified by `id` from `/yt/resolve` |
 | `GET /yt/thumbnail?url=` | Proxies YouTube thumbnail images (only `i.ytimg.com`, `img.youtube.com`, `i9.ytimg.com`, `yt3.ggpht.com`); returns `404` if the upstream image fails |
 
-`v` must be an 11-character YouTube video ID. Errors are returned as `{ "error": "..." }` with status `400` (bad input), `404` (video not found), `422` (not playable), or `502` (upstream failure).
+`v` must be an 11-character YouTube video ID. Errors are returned as `{ "error": "..." }` with status `400` (bad input), `404` (video or captions not found), `422` (not playable), `429` (rate limited), `502` (upstream failure), or `503` (busy/unconfigured).
 
-Media URLs extracted by yt-dlp expire; they are cached for `INFO_CACHE_TTL_MS` and re-extracted automatically if an upstream request returns 403/410.
+Media URLs extracted by yt-dlp expire; they are cached for `INFO_CACHE_TTL_MS` and re-extracted automatically if an upstream request returns 403/410. Failed lookups and videos without a playable format are cached briefly, extraction concurrency is bounded, and routes are rate-limited per client IP.
 
 ## Scripts
 

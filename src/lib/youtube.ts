@@ -1,4 +1,4 @@
-import { google } from 'googleapis';
+import { google, type youtube_v3 } from 'googleapis';
 import { config } from '../config.ts';
 import { ApiError } from '../errors.ts';
 
@@ -52,16 +52,23 @@ const parseViewCount = (value: string | null | undefined): number | null => {
 
 export async function searchVideos(q: string, pageToken?: string): Promise<SearchResponse> {
   if (!config.youTubeApiKey) {
-    throw new ApiError(500, 'YOUTUBE_API_KEY is not configured');
+    console.error('YOUTUBE_API_KEY is not configured');
+    throw new ApiError(503, 'Search is temporarily unavailable');
   }
 
-  const { data } = await youtube.search.list({
-    part: ['snippet'],
-    maxResults: 9,
-    q,
-    type: ['video'],
-    ...(pageToken ? { pageToken } : {}),
-  });
+  let data: youtube_v3.Schema$SearchListResponse;
+  try {
+    ({ data } = await youtube.search.list({
+      part: ['snippet'],
+      maxResults: 9,
+      q,
+      type: ['video'],
+      ...(pageToken ? { pageToken } : {}),
+    }));
+  } catch (error) {
+    console.error('YouTube search.list failed:', error instanceof Error ? error.message : error);
+    throw new ApiError(502, 'Search service is temporarily unavailable');
+  }
 
   const baseItems = (data.items ?? []).flatMap((item) => {
     const videoId = item.id?.videoId;

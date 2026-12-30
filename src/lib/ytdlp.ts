@@ -23,9 +23,18 @@ export interface PlayableFormat {
   filesize?: number;
 }
 
+export interface CaptionTrack {
+  id: string;
+  language: string;
+  label: string;
+  kind: 'manual' | 'auto';
+}
+
 export interface ResolvedVideo {
   info: VideoInfo;
   format: PlayableFormat | null;
+  captions: CaptionTrack[];
+  captionSources: Record<string, string>;
 }
 
 interface RawFormat {
@@ -43,6 +52,12 @@ interface RawFormat {
   http_headers?: Record<string, string>;
 }
 
+interface RawCaptionTrack {
+  ext?: string;
+  url?: string;
+  name?: string;
+}
+
 interface RawInfo {
   id?: string;
   title?: string;
@@ -54,10 +69,20 @@ interface RawInfo {
   is_live?: boolean;
   live_status?: string;
   formats?: RawFormat[];
+  subtitles?: Record<string, RawCaptionTrack[]>;
+  automatic_captions?: Record<string, RawCaptionTrack[]>;
 }
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const EXTRACTION_TIMEOUT_MS = 30_000;
+const MAX_STDOUT_BYTES = 5 * 1024 * 1024;
+const MAX_STDERR_CHARS = 64 * 1024;
+const MAX_CONCURRENT_EXTRACTIONS = 4;
+const MAX_QUEUED_EXTRACTIONS = 32;
+const MAX_EXTRACTION_QUEUE_WAIT_MS = 20_000;
+const MAX_MANUAL_CAPTION_TRACKS = 20;
+const MAX_AUTO_CAPTION_TRACKS = 12;
+const NEGATIVE_CACHE_TTL_MS = Math.min(config.infoCacheTtlMs, 60_000);
 
 export function isValidVideoId(value: unknown): value is string {
   return typeof value === 'string' && VIDEO_ID_RE.test(value);
@@ -77,28 +102,59 @@ const runYtDlpJson = (videoId: string): Promise<RawInfo> =>
     const child = spawn(config.ytDlpPath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: EXTRACTION_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
     });
 
-    let stdout = '';
+    let stdoutChunks: Buffer[] = [];
+    let stdoutBytes = 0;
     let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => { stdout += chunk; });
-    child.stderr.on('data', (chunk: string) => { stderr += chunk; });
+    let stdoutExceeded = false;
+    let settled = false;
+
+    const fail = (error: YtDlpError) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const succeed = (value: RawInfo) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (stdoutExceeded) return;
+      stdoutBytes += chunk.length;
+      if (stdoutBytes > MAX_STDOUT_BYTES) {
+        stdoutExceeded = true;
+        stdoutChunks = [];
+        child.kill('SIGKILL');
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderr.length >= MAX_STDERR_CHARS) return;
+      stderr += chunk.toString('utf8').slice(0, MAX_STDERR_CHARS - stderr.length);
+    });
 
     child.on('error', (error) => {
-      reject(new YtDlpError('failed', `Failed to run yt-dlp (${config.ytDlpPath}): ${error.message}`));
+      fail(new YtDlpError('failed', `Failed to run yt-dlp (${config.ytDlpPath}): ${error.message}`));
     });
 
     child.on('close', (code) => {
+      if (stdoutExceeded) {
+        fail(new YtDlpError('failed', 'yt-dlp output exceeded the size limit'));
+        return;
+      }
       if (code !== 0) {
-        reject(classifyError(stderr, code));
+        fail(classifyError(stderr, code));
         return;
       }
       try {
-        resolve(JSON.parse(stdout) as RawInfo);
+        succeed(JSON.parse(Buffer.concat(stdoutChunks).toString('utf8')) as RawInfo);
       } catch {
-        reject(new YtDlpError('failed', 'Failed to parse yt-dlp output'));
+        fail(new YtDlpError('failed', 'Failed to parse yt-dlp output'));
       }
     });
   });
@@ -160,12 +216,61 @@ const pickPlayableFormat = (formats: RawFormat[]): PlayableFormat | null => {
   return candidates[0] ?? null;
 };
 
+export const normalizeCaptionTracks = (
+  raw: RawInfo,
+): { captions: CaptionTrack[]; captionSources: Record<string, string> } => {
+  const captions: CaptionTrack[] = [];
+  const captionSources: Record<string, string> = {};
+  const seen = new Set<string>();
+
+  const addTracks = (
+    entries: Record<string, RawCaptionTrack[]> | undefined,
+    kind: CaptionTrack['kind'],
+    translatedAutoOnlyFilter: boolean,
+  ): number => {
+    if (!entries) return 0;
+    let added = 0;
+    const limit = kind === 'auto' ? MAX_AUTO_CAPTION_TRACKS : MAX_MANUAL_CAPTION_TRACKS;
+    for (const [language, candidates] of Object.entries(entries)) {
+      if (added >= limit) break;
+      const id = `${kind}:${language}`;
+      if (seen.has(id)) continue;
+      const vtt = candidates.find(
+        (track) => track.ext === 'vtt' && typeof track.url === 'string' && track.url.length > 0,
+      );
+      if (!vtt?.url) continue;
+      if (translatedAutoOnlyFilter && /auto-generated from/i.test(vtt.name ?? '')) continue;
+
+      const sourceName = vtt.name?.trim();
+      let label = sourceName || language;
+      if (kind === 'auto' && !/auto-generated/i.test(label)) {
+        label = `${label} (auto-generated)`;
+      }
+
+      seen.add(id);
+      captions.push({ id, language, label, kind });
+      captionSources[id] = vtt.url;
+      added += 1;
+    }
+    return added;
+  };
+
+  addTracks(raw.subtitles, 'manual', false);
+  const autoAdded = addTracks(raw.automatic_captions, 'auto', true);
+  if (autoAdded === 0) {
+    addTracks(raw.automatic_captions, 'auto', false);
+  }
+
+  return { captions, captionSources };
+};
+
 const toResolvedVideo = (videoId: string, raw: RawInfo): ResolvedVideo => {
   const format = pickPlayableFormat(raw.formats ?? []);
   const thumbnail = raw.thumbnail
     ?? raw.thumbnails?.at(-1)?.url
     ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
   const channel = raw.channel ?? raw.uploader ?? '';
+  const { captions, captionSources } = normalizeCaptionTracks(raw);
 
   return {
     info: {
@@ -178,35 +283,115 @@ const toResolvedVideo = (videoId: string, raw: RawInfo): ResolvedVideo => {
       isLive: raw.is_live === true || raw.live_status === 'is_live',
     },
     format,
+    captions,
+    captionSources,
   };
 };
 
 interface CacheEntry {
-  value: ResolvedVideo;
+  value?: ResolvedVideo;
+  error?: YtDlpError;
   expiresAt: number;
+}
+
+interface SlotWaiter {
+  resolve: (release: () => void) => void;
+  timer: NodeJS.Timeout;
 }
 
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<ResolvedVideo>>();
+const extractionWaiters: SlotWaiter[] = [];
+let activeExtractions = 0;
 
-export async function getVideoInfo(videoId: string, options: { bypassCache?: boolean } = {}): Promise<ResolvedVideo> {
-  const cached = cache.get(videoId);
-  if (!options.bypassCache && cached && cached.expiresAt > Date.now()) {
-    return cached.value;
+const setCache = (videoId: string, entry: CacheEntry): void => {
+  cache.delete(videoId);
+  cache.set(videoId, entry);
+  while (cache.size > config.infoCacheMaxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+};
+
+const createRelease = (): (() => void) => {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    activeExtractions -= 1;
+    const next = extractionWaiters.shift();
+    if (next) {
+      clearTimeout(next.timer);
+      activeExtractions += 1;
+      next.resolve(createRelease());
+    }
+  };
+};
+
+const acquireExtractionSlot = (): Promise<() => void> => {
+  if (activeExtractions < MAX_CONCURRENT_EXTRACTIONS) {
+    activeExtractions += 1;
+    return Promise.resolve(createRelease());
+  }
+  if (extractionWaiters.length >= MAX_QUEUED_EXTRACTIONS) {
+    return Promise.reject(new ApiError(503, 'Video service is busy; try again shortly'));
+  }
+  return new Promise((resolve, reject) => {
+    const waiter: SlotWaiter = {
+      resolve,
+      timer: setTimeout(() => {
+        const index = extractionWaiters.indexOf(waiter);
+        if (index >= 0) extractionWaiters.splice(index, 1);
+        reject(new ApiError(503, 'Video service is busy; try again shortly'));
+      }, MAX_EXTRACTION_QUEUE_WAIT_MS),
+    };
+    waiter.timer.unref();
+    extractionWaiters.push(waiter);
+  });
+};
+
+export async function getVideoInfo(
+  videoId: string,
+  options: { bypassCache?: boolean } = {},
+): Promise<ResolvedVideo> {
+  if (!options.bypassCache) {
+    const cached = cache.get(videoId);
+    if (cached && cached.expiresAt > Date.now()) {
+      cache.delete(videoId);
+      cache.set(videoId, cached);
+      if (cached.error) throw cached.error;
+      if (cached.value) return cached.value;
+    } else if (cached) {
+      cache.delete(videoId);
+    }
+
+    const pending = inflight.get(videoId);
+    if (pending) return pending;
   }
 
-  const pending = inflight.get(videoId);
-  if (!options.bypassCache && pending) {
-    return pending;
-  }
+  const request = acquireExtractionSlot()
+    .then(async (release) => {
+      try {
+        let raw: RawInfo;
+        try {
+          raw = await runYtDlpJson(videoId);
+        } catch (error) {
+          if (error instanceof YtDlpError && error.kind !== 'failed') {
+            setCache(videoId, { error, expiresAt: Date.now() + NEGATIVE_CACHE_TTL_MS });
+          }
+          throw error;
+        }
 
-  const request = runYtDlpJson(videoId)
-    .then((raw) => {
-      const resolved = toResolvedVideo(videoId, raw);
-      if (resolved.format) {
-        cache.set(videoId, { value: resolved, expiresAt: Date.now() + config.infoCacheTtlMs });
+        const resolved = toResolvedVideo(videoId, raw);
+        setCache(videoId, {
+          value: resolved,
+          expiresAt: Date.now() + (resolved.format ? config.infoCacheTtlMs : NEGATIVE_CACHE_TTL_MS),
+        });
+        return resolved;
+      } finally {
+        release();
       }
-      return resolved;
     })
     .finally(() => {
       if (inflight.get(videoId) === request) inflight.delete(videoId);
@@ -214,4 +399,17 @@ export async function getVideoInfo(videoId: string, options: { bypassCache?: boo
 
   inflight.set(videoId, request);
   return request;
+}
+
+export async function getCaptionSource(
+  videoId: string,
+  trackId: string,
+  options: { bypassCache?: boolean } = {},
+): Promise<string> {
+  const resolved = await getVideoInfo(videoId, options);
+  const source = resolved.captionSources[trackId];
+  if (!source) {
+    throw new ApiError(404, 'Captions are not available for this video');
+  }
+  return source;
 }

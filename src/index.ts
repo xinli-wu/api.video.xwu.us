@@ -1,11 +1,14 @@
 import express, { type ErrorRequestHandler } from 'express';
 import cors from 'cors';
 import { config } from './config.ts';
-import { toApiError } from './errors.ts';
+import { toApiError, YtDlpError } from './errors.ts';
 import ytRouter from './routes/yt.ts';
 
 const app = express();
 app.disable('x-powered-by');
+if (config.trustProxy !== false) {
+  app.set('trust proxy', config.trustProxy);
+}
 
 app.use(cors({ origin: config.corsOrigins }));
 
@@ -26,6 +29,9 @@ const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
   }
   const apiError = toApiError(error);
   if (apiError) {
+    if (error instanceof YtDlpError && error.kind === 'failed') {
+      console.error('yt-dlp failed:', error.message);
+    }
     res.status(apiError.status).json({ error: apiError.message });
     return;
   }
