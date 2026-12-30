@@ -3,7 +3,7 @@ export interface Config {
   nodeEnv: string;
   youTubeApiKey: string | undefined;
   corsOrigins: string[];
-  ytDlpPath: string;
+  ytDlpPath: string | undefined;
   infoCacheTtlMs: number;
   infoCacheMaxEntries: number;
   trustProxy: number | false;
@@ -41,7 +41,7 @@ export const config: Config = {
   nodeEnv,
   youTubeApiKey: process.env.YOUTUBE_API_KEY,
   corsOrigins: parseCorsOrigins(nodeEnv),
-  ytDlpPath: process.env.YT_DLP_PATH ?? 'yt-dlp',
+  ytDlpPath: process.env.YT_DLP_PATH?.trim() || undefined,
   infoCacheTtlMs: parsePositiveInt(process.env.INFO_CACHE_TTL_MS, 15 * 60 * 1000),
   infoCacheMaxEntries: parsePositiveInt(process.env.INFO_CACHE_MAX_ENTRIES, 500),
   trustProxy: parseTrustProxy(process.env.TRUST_PROXY),

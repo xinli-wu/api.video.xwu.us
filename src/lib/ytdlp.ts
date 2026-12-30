@@ -1,6 +1,7 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { config } from '../config.ts';
 import { ApiError, YtDlpError } from '../errors.ts';
+import { ensureYtDlpBinary } from './ytDlpBinary.ts';
 
 export interface VideoInfo {
   id: string;
@@ -74,7 +75,7 @@ interface RawInfo {
 }
 
 const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
-const EXTRACTION_TIMEOUT_MS = 30_000;
+const EXTRACTION_TIMEOUT_MS = 60_000;
 const MAX_STDOUT_BYTES = 5 * 1024 * 1024;
 const MAX_STDERR_CHARS = 64 * 1024;
 const MAX_CONCURRENT_EXTRACTIONS = 4;
@@ -95,11 +96,61 @@ export function parseVideoId(value: unknown): string {
   return value;
 }
 
-const runYtDlpJson = (videoId: string): Promise<RawInfo> =>
-  new Promise((resolve, reject) => {
+interface YtDlpInvocation {
+  executable: string;
+  jsRuntimeArgs: string[];
+}
+
+const detectJsRuntimeArgs = (executable: string): string[] => {
+  try {
+    const result = spawnSync(executable, ['--help'], {
+      encoding: 'utf8',
+      timeout: 10_000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    if (result.error || result.status !== 0) return [];
+    return (result.stdout ?? '').includes('--js-runtimes')
+      ? ['--js-runtimes', `node:${process.execPath}`]
+      : [];
+  } catch {
+    return [];
+  }
+};
+
+let invocationPromise: Promise<YtDlpInvocation> | undefined;
+
+const getYtDlpInvocation = (): Promise<YtDlpInvocation> => {
+  if (!invocationPromise) {
+    invocationPromise = ensureYtDlpBinary()
+      .then(({ path }) => ({
+        executable: path,
+        jsRuntimeArgs: detectJsRuntimeArgs(path),
+      }))
+      .catch((error) => {
+        invocationPromise = undefined;
+        throw error;
+      });
+  }
+  return invocationPromise;
+};
+
+const runYtDlpJson = async (videoId: string): Promise<RawInfo> => {
+  let invocation: YtDlpInvocation;
+  try {
+    invocation = await getYtDlpInvocation();
+  } catch (error) {
+    throw new YtDlpError(
+      'failed',
+      `Failed to prepare yt-dlp: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  const { executable, jsRuntimeArgs } = invocation;
+
+  return new Promise((resolve, reject) => {
     const url = `https://www.youtube.com/watch?v=${videoId}`;
-    const args = ['-J', '--no-playlist', '--no-warnings', url];
-    const child = spawn(config.ytDlpPath, args, {
+    const args = [...jsRuntimeArgs, '-J', '--no-playlist', '--no-warnings', url];
+    const child = spawn(executable, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: EXTRACTION_TIMEOUT_MS,
       killSignal: 'SIGKILL',
@@ -139,7 +190,7 @@ const runYtDlpJson = (videoId: string): Promise<RawInfo> =>
     });
 
     child.on('error', (error) => {
-      fail(new YtDlpError('failed', `Failed to run yt-dlp (${config.ytDlpPath}): ${error.message}`));
+      fail(new YtDlpError('failed', `Failed to run yt-dlp (${executable}): ${error.message}`));
     });
 
     child.on('close', (code) => {
@@ -158,6 +209,7 @@ const runYtDlpJson = (videoId: string): Promise<RawInfo> =>
       }
     });
   });
+};
 
 const classifyError = (stderr: string, code: number | null): YtDlpError => {
   const firstError = stderr

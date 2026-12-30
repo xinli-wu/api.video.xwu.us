@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler } from 'express';
 import cors from 'cors';
 import { config } from './config.ts';
 import { toApiError, YtDlpError } from './errors.ts';
+import { ensureYtDlpBinary } from './lib/ytDlpBinary.ts';
 import ytRouter from './routes/yt.ts';
 
 const app = express();
@@ -43,6 +44,14 @@ app.use(errorHandler);
 const server = app.listen(config.port, () => {
   console.log(`API listening on port ${config.port} (${config.nodeEnv})`);
 });
+
+ensureYtDlpBinary()
+  .then(({ path, version }) => {
+    console.log(`yt-dlp ready: ${path} (${version})`);
+  })
+  .catch((error: unknown) => {
+    console.error('yt-dlp is not available:', error instanceof Error ? error.message : error);
+  });
 
 const shutdown = (signal: string) => {
   console.log(`${signal} received, shutting down`);

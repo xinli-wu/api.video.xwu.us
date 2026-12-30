@@ -13,7 +13,7 @@ Backend API for **uTube** (frontend: [`video.xwu.us`](../video.xwu.us)). It prox
 
 - Node.js >= 24
 - [pnpm](https://pnpm.io)
-- `yt-dlp` available on `PATH` (or set `YT_DLP_PATH`)
+- `yt-dlp` on `PATH`, or let the app download the official binary automatically (see below)
 
 ## Development
 
@@ -25,6 +25,10 @@ pnpm dev
 
 The API listens on <http://localhost:4000>. In development it allows CORS from `http://localhost:5173` (Vite) and `http://localhost:3000`.
 
+### yt-dlp binary
+
+When `yt-dlp` is not available on `PATH`, the `postinstall` script (and `pnpm build`) downloads the official standalone binary for the current platform from [yt-dlp releases](https://github.com/yt-dlp/yt-dlp/releases) into `bin/yt-dlp` (git-ignored). The server also retries this download lazily at startup/first extraction if the binary is still missing, so native Node hosts such as Render work without installing `yt-dlp` system-wide. Set `YT_DLP_PATH` to point at a specific binary, or `YT_DLP_SKIP_DOWNLOAD=1` to disable the automatic download.
+
 ## Environment variables
 
 | Variable | Default | Description |
@@ -32,7 +36,8 @@ The API listens on <http://localhost:4000>. In development it allows CORS from `
 | `YOUTUBE_API_KEY` | — | Required for `/yt/search` (YouTube Data API v3 key) |
 | `NODE_ENV` | `production` | `development` enables localhost CORS origins |
 | `PORT` | `4000` | Server port |
-| `YT_DLP_PATH` | `yt-dlp` | Path to the yt-dlp binary |
+| `YT_DLP_PATH` | auto | Path to the yt-dlp binary; overrides auto-detection when it resolves to a working binary |
+| `YT_DLP_SKIP_DOWNLOAD` | — | Set to `1` to skip downloading `yt-dlp` when it is not installed |
 | `INFO_CACHE_TTL_MS` | `900000` | In-memory cache TTL for extracted video info/URLs |
 | `INFO_CACHE_MAX_ENTRIES` | `500` | Maximum cached video resolutions |
 | `CORS_ORIGINS` | — | Extra comma-separated allowed origins |
@@ -64,8 +69,12 @@ Media URLs extracted by yt-dlp expire; they are cached for `INFO_CACHE_TTL_MS` a
 | `pnpm dev` | Start with `node --watch` and load `.env` |
 | `pnpm start` | Start the server (production) |
 | `pnpm serve` | Alias of `pnpm start`, used by Render's start command |
-| `pnpm build` | Type-check the sources (`tsc --noEmit`; there is no emit step) |
+| `pnpm build` | Ensure `yt-dlp` is available, then type-check the sources (`tsc --noEmit`; there is no emit step) |
 | `pnpm typecheck` | Run `tsc --noEmit` |
+
+## Deployment
+
+On Render's native Node runtime (build `pnpm install && pnpm build`, start `pnpm serve`), the `postinstall`/`build` steps download `yt-dlp` into `bin/yt-dlp`, which persists into the running instance.
 
 ## Docker
 
