@@ -63,6 +63,7 @@ Media URLs extracted by yt-dlp expire; they are cached for `INFO_CACHE_TTL_MS` a
 | --- | --- |
 | `pnpm dev` | Start with `node --watch` and load `.env` |
 | `pnpm start` | Start the server (production) |
+| `pnpm serve` | Alias of `pnpm start`, used by Render's start command |
 | `pnpm build` | Type-check the sources (`tsc --noEmit`; there is no emit step) |
 | `pnpm typecheck` | Run `tsc --noEmit` |
 
