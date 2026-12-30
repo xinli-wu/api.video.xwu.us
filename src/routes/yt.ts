@@ -30,9 +30,12 @@ router.get('/search', async (req, res) => {
   if (typeof q !== 'string' || q.trim().length === 0) {
     throw new ApiError(400, 'query parameter q is required');
   }
-  const items = await searchVideos(q);
+  const pageToken = typeof req.query.pageToken === 'string' && req.query.pageToken.trim().length > 0
+    ? req.query.pageToken.trim()
+    : undefined;
+  const result = await searchVideos(q, pageToken);
   setCacheHeaders(res, 3600);
-  res.json({ items });
+  res.json(result);
 });
 
 router.get('/info', async (req, res) => {
@@ -42,9 +45,28 @@ router.get('/info', async (req, res) => {
   res.json(info);
 });
 
+router.get('/resolve', async (req, res) => {
+  const videoId = parseVideoId(req.query.v);
+  const { info, format } = await getVideoInfo(videoId);
+  setCacheHeaders(res, 3600);
+  res.json({
+    info,
+    format: format ? {
+      formatId: format.formatId,
+      ext: format.ext,
+      mimeType: format.mimeType,
+      width: format.width,
+      height: format.height,
+    } : null,
+  });
+});
+
 router.get('/format', async (req, res) => {
   const videoId = parseVideoId(req.query.v);
   const { format } = await getVideoInfo(videoId);
+  if (!format) {
+    throw new ApiError(422, 'Video found, but not available to watch');
+  }
   setCacheHeaders(res, 3600);
   res.json({
     formatId: format.formatId,
@@ -69,7 +91,11 @@ router.get('/watch', async (req, res) => {
   const videoId = parseVideoId(req.query.v);
   const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
 
-  let { format } = await getVideoInfo(videoId);
+  let resolved = await getVideoInfo(videoId);
+  if (!resolved.format) {
+    throw new ApiError(422, 'Video found, but not available to watch');
+  }
+  let format = resolved.format;
   let upstream = await fetchUpstream(format, range);
 
   // Media URLs occasionally 403 briefly right after extraction, or after they expire.
@@ -78,7 +104,11 @@ router.get('/watch', async (req, res) => {
     await upstream.body?.cancel();
     await delay(MEDIA_RETRY_DELAYS_MS[attempt] ?? 1000);
     if (attempt >= 1) {
-      ({ format } = await getVideoInfo(videoId, { bypassCache: true }));
+      resolved = await getVideoInfo(videoId, { bypassCache: true });
+      if (!resolved.format) {
+        throw new ApiError(422, 'Video found, but not available to watch');
+      }
+      format = resolved.format;
     }
     upstream = await fetchUpstream(format, range);
   }
@@ -132,25 +162,31 @@ router.get('/thumbnail', async (req, res) => {
   }
 
   let upstream: Response | undefined;
-  for (let redirects = 0; redirects <= 3; redirects++) {
-    if (target.protocol !== 'https:' || !ALLOWED_THUMBNAIL_HOSTS.has(target.hostname)) {
-      throw new ApiError(400, 'url host is not allowed');
+  try {
+    for (let redirects = 0; redirects <= 3; redirects++) {
+      if (target.protocol !== 'https:' || !ALLOWED_THUMBNAIL_HOSTS.has(target.hostname)) {
+        throw new ApiError(400, 'url host is not allowed');
+      }
+      const response = await fetch(target, { redirect: 'manual' });
+      const location = response.headers.get('location');
+      if (response.status >= 300 && response.status < 400 && location) {
+        await response.body?.cancel();
+        target = new URL(location, target);
+        continue;
+      }
+      upstream = response;
+      break;
     }
-    const response = await fetch(target, { redirect: 'manual' });
-    const location = response.headers.get('location');
-    if (response.status >= 300 && response.status < 400 && location) {
-      await response.body?.cancel();
-      target = new URL(location, target);
-      continue;
-    }
-    upstream = response;
-    break;
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(404, 'Thumbnail unavailable');
   }
   if (!upstream) {
-    throw new ApiError(502, 'Too many redirects fetching thumbnail');
+    throw new ApiError(404, 'Thumbnail unavailable');
   }
   if (!upstream.ok || !upstream.body) {
-    throw new ApiError(502, `Upstream thumbnail request failed with status ${upstream.status}`);
+    await upstream.body?.cancel();
+    throw new ApiError(404, 'Thumbnail unavailable');
   }
 
   res.status(upstream.status);

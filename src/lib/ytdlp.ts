@@ -8,6 +8,8 @@ export interface VideoInfo {
   thumbnail: string;
   duration: number;
   author: string;
+  channel: string;
+  isLive: boolean;
 }
 
 export interface PlayableFormat {
@@ -23,7 +25,7 @@ export interface PlayableFormat {
 
 export interface ResolvedVideo {
   info: VideoInfo;
-  format: PlayableFormat;
+  format: PlayableFormat | null;
 }
 
 interface RawFormat {
@@ -49,6 +51,8 @@ interface RawInfo {
   duration?: number;
   channel?: string;
   uploader?: string;
+  is_live?: boolean;
+  live_status?: string;
   formats?: RawFormat[];
 }
 
@@ -131,7 +135,7 @@ const mimeTypeForExt = (ext: string): string => {
   }
 };
 
-const pickPlayableFormat = (formats: RawFormat[]): PlayableFormat => {
+const pickPlayableFormat = (formats: RawFormat[]): PlayableFormat | null => {
   const candidates = formats.flatMap((f): PlayableFormat[] => {
     if (!f.format_id || !f.url || !f.ext) return [];
     if (f.protocol !== 'https' && f.protocol !== 'http') return [];
@@ -153,11 +157,7 @@ const pickPlayableFormat = (formats: RawFormat[]): PlayableFormat => {
     || Number(b.ext === 'mp4') - Number(a.ext === 'mp4')
     || (b.filesize ?? 0) - (a.filesize ?? 0));
 
-  const best = candidates[0];
-  if (!best) {
-    throw new YtDlpError('unavailable', 'Video found, but not available to watch');
-  }
-  return best;
+  return candidates[0] ?? null;
 };
 
 const toResolvedVideo = (videoId: string, raw: RawInfo): ResolvedVideo => {
@@ -165,6 +165,7 @@ const toResolvedVideo = (videoId: string, raw: RawInfo): ResolvedVideo => {
   const thumbnail = raw.thumbnail
     ?? raw.thumbnails?.at(-1)?.url
     ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+  const channel = raw.channel ?? raw.uploader ?? '';
 
   return {
     info: {
@@ -172,7 +173,9 @@ const toResolvedVideo = (videoId: string, raw: RawInfo): ResolvedVideo => {
       title: raw.title ?? '',
       thumbnail,
       duration: raw.duration ?? 0,
-      author: raw.channel ?? raw.uploader ?? '',
+      author: channel,
+      channel,
+      isLive: raw.is_live === true || raw.live_status === 'is_live',
     },
     format,
   };
@@ -200,7 +203,9 @@ export async function getVideoInfo(videoId: string, options: { bypassCache?: boo
   const request = runYtDlpJson(videoId)
     .then((raw) => {
       const resolved = toResolvedVideo(videoId, raw);
-      cache.set(videoId, { value: resolved, expiresAt: Date.now() + config.infoCacheTtlMs });
+      if (resolved.format) {
+        cache.set(videoId, { value: resolved, expiresAt: Date.now() + config.infoCacheTtlMs });
+      }
       return resolved;
     })
     .finally(() => {
